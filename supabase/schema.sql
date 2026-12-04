@@ -110,20 +110,19 @@ begin
   return pid;
 end $$;
 
--- 초대 링크 사용: 한 사람이 한 번만 쓸 수 있다
+-- 초대 링크 사용: 링크가 살아 있는 동안 여러 사람이 쓸 수 있다. 소유자가 링크를 지우면 더는 못 쓴다
 create or replace function public.redeem_invite(p_token uuid, p_name text) returns uuid
 language plpgsql security definer set search_path = public as $$
 declare inv public.invites%rowtype;
 begin
   if auth.uid() is null then raise exception 'not_signed_in'; end if;
-  select * into inv from public.invites where token = p_token for update;
-  if not found or (inv.used_by is not null and inv.used_by <> auth.uid()) then raise exception 'invalid_invite'; end if;
+  select * into inv from public.invites where token = p_token;
+  if not found then raise exception 'invalid_invite'; end if;
   insert into public.members (plan_id, user_id, role, name, email)
     values (inv.plan_id, auth.uid(), inv.role, left(coalesce(p_name,''),40), coalesce(auth.jwt()->>'email',''))
   on conflict (plan_id, user_id) do update
     set role = case when public.members.role = 'owner' then 'owner'
                     when excluded.role = 'editor' then 'editor' else public.members.role end;
-  update public.invites set used_by = auth.uid(), used_at = now() where token = p_token;
   return inv.plan_id;
 end $$;
 

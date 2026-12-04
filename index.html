@@ -213,8 +213,11 @@ dialog .r{display:flex;justify-content:flex-end}
 #share h3{font-size:13px;font-weight:600;color:var(--mute);margin:18px 0 6px;border-bottom:1px solid var(--soft);padding-bottom:4px}
 #share .mk{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 #share select{height:34px;border:1px solid var(--ink);background:var(--paper);padding:0 8px;font-size:13px}
-#share #linkBox{display:flex;gap:8px;margin-top:10px}
-#share #linkBox input{flex:1;min-width:0;height:34px;border:1px solid var(--soft);background:var(--field);padding:0 8px;font-size:12px}
+#links .lk{padding:8px 0;border-bottom:1px solid var(--soft)}
+#links .lk b{display:block;font-size:14px;margin-bottom:6px}
+#links .lk b small{font-weight:400;color:var(--mute);font-size:12px;margin-left:6px}
+#links .ln{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+#links .ln input{flex:1 1 200px;min-width:0;height:34px;border:1px solid var(--soft);background:var(--field);padding:0 8px;font-size:12px}
 #share .hint{font-size:12px;color:var(--mute);margin:8px 0 0}
 #mem{list-style:none;margin:0;padding:0}
 #mem li{display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--soft);font-size:14px}
@@ -225,11 +228,10 @@ dialog .r{display:flex;justify-content:flex-end}
 <section id="gate" hidden></section>
 <dialog id="share">
   <h2>초대와 권한</h2>
-  <p>초대 링크를 받은 사람만 이 계획표에 들어올 수 있습니다. 링크 하나는 한 사람이 한 번만 쓸 수 있습니다.</p>
-  <h3>초대 링크 만들기</h3>
-  <div class="mk"><select id="invRole" aria-label="초대할 권한"><option value="editor">편집자: 함께 고칠 수 있음</option><option value="viewer">뷰어: 보기만 가능</option></select><button class="btn pri" id="mkInv">링크 만들기</button></div>
-  <div id="linkBox" hidden><input id="invLink" readonly aria-label="초대 링크"><button class="btn" id="cpInv">복사</button></div>
-  <p class="hint" id="invHint"></p>
+  <p>초대 링크를 받은 사람은 가입하거나 로그인하면 바로 들어옵니다. 링크 하나를 여러 사람에게 보내도 됩니다.</p>
+  <h3>초대 링크</h3>
+  <div id="links"></div>
+  <p class="hint">링크를 가진 사람은 누구나 그 권한으로 들어올 수 있습니다. 초대가 끝나면 "링크 끊기"로 막아 두세요. 이미 들어온 사람은 그대로 남습니다.</p>
   <h3>함께 쓰는 사람</h3>
   <ul id="mem"></ul>
   <div class="r" style="margin-top:18px"><button class="btn" id="shareClose">닫기</button></div>
@@ -570,7 +572,7 @@ dialog .r{display:flex;justify-content:flex-end}
     if(/Invalid login/i.test(m))return '이메일이나 비밀번호가 맞지 않습니다.';
     if(/already registered/i.test(m))return '이미 가입한 이메일입니다. 로그인해 주세요.';
     if(/at least 6/i.test(m))return '비밀번호는 6자 이상이어야 합니다.';
-    if(/invalid_invite/.test(m))return '이미 쓰였거나 없는 초대 링크입니다. 소유자에게 새 링크를 요청하세요.';
+    if(/invalid_invite/.test(m))return '끊겼거나 없는 초대 링크입니다. 소유자에게 새 링크를 요청하세요.';
     if(/rate limit/i.test(m))return '요청이 많습니다. 잠시 뒤 다시 시도하세요.';
     return '처리하지 못했습니다. 잠시 뒤 다시 시도하세요.'+(m?' ('+m.slice(0,80)+')':'');
   }
@@ -690,17 +692,31 @@ dialog .r{display:flex;justify-content:flex-end}
       });
     });
   }
-  $('invite').addEventListener('click',function(){ $('linkBox').hidden=true; $('invHint').textContent=''; loadMembers(); var d=$('share'); if(d.showModal)d.showModal() });
-  $('shareClose').addEventListener('click',function(){$('share').close()});
-  $('mkInv').addEventListener('click',function(){
-    var role=$('invRole').value;
-    sb.from('invites').insert({plan_id:PLAN,role:role,created_by:me.id}).select('token').single().then(function(r){
-      if(r.error){$('invHint').textContent='링크를 만들지 못했습니다. 소유자만 만들 수 있습니다.';return}
-      $('invLink').value=location.origin+location.pathname+'?invite='+r.data.token; $('linkBox').hidden=false;
-      $('invHint').textContent=(role==='editor'?'편집자':'뷰어')+'용 링크입니다. 한 사람에게만 보내세요. 그 사람이 가입하거나 로그인하면 바로 들어옵니다.';
+  function copyText(v){ try{navigator.clipboard.writeText(v).then(function(){toast('초대 링크를 복사했습니다')},function(){toast('복사하지 못했습니다. 링크를 직접 선택해 복사하세요')})}catch(e){toast('복사하지 못했습니다. 링크를 직접 선택해 복사하세요')} }
+  function loadLinks(){
+    sb.from('invites').select('token,role,created_at').eq('plan_id',PLAN).order('created_at',{ascending:false}).then(function(r){
+      var box=$('links'); box.textContent=''; if(r.error){box.textContent='초대 링크를 불러오지 못했습니다.';return}
+      [['editor','편집자용','함께 고칠 수 있음'],['viewer','뷰어용','보기만 가능']].forEach(function(d){
+        var cur=null; r.data.forEach(function(x){if(!cur&&x.role===d[0])cur=x});
+        var w=el('div','lk'), h=el('b',null,d[1]); h.appendChild(el('small',null,d[2])); w.appendChild(h);
+        var ln=el('div','ln');
+        if(cur){
+          var inp=el('input'); inp.readOnly=true; inp.value=location.origin+location.pathname+'?invite='+cur.token; inp.setAttribute('aria-label',d[1]+' 초대 링크'); inp.addEventListener('focus',function(){inp.select()});
+          var cp=el('button','btn pri','복사'); cp.type='button'; cp.addEventListener('click',function(){copyText(inp.value)});
+          var off=el('button','link','링크 끊기'); off.type='button';
+          off.addEventListener('click',function(){sb.from('invites').delete().eq('plan_id',PLAN).eq('role',d[0]).then(function(x){if(x.error)toast('링크를 끊지 못했습니다');else{toast(d[1]+' 링크를 끊었습니다. 이 링크로는 더 들어올 수 없습니다');loadLinks()}})});
+          ln.appendChild(inp); ln.appendChild(cp); ln.appendChild(off);
+        }else{
+          var mk=el('button','btn',d[1]+' 링크 만들기'); mk.type='button';
+          mk.addEventListener('click',function(){mk.disabled=true; sb.from('invites').insert({plan_id:PLAN,role:d[0],created_by:me.id}).then(function(x){if(x.error){mk.disabled=false;toast('링크를 만들지 못했습니다. 소유자만 만들 수 있습니다')}else loadLinks()})});
+          ln.appendChild(mk);
+        }
+        w.appendChild(ln); box.appendChild(w);
+      });
     });
-  });
-  $('cpInv').addEventListener('click',function(){ var i=$('invLink'); i.select(); try{navigator.clipboard.writeText(i.value).then(function(){toast('초대 링크를 복사했습니다')},function(){document.execCommand('copy');toast('초대 링크를 복사했습니다')})}catch(e){document.execCommand('copy')} });
+  }
+  $('invite').addEventListener('click',function(){ loadLinks(); loadMembers(); var d=$('share'); if(d.showModal)d.showModal() });
+  $('shareClose').addEventListener('click',function(){$('share').close()});
   $('logout').addEventListener('click',function(){sb.auth.signOut()});
   $('home').addEventListener('click',function(){go(null)});
 
