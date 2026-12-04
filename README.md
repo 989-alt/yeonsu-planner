@@ -5,8 +5,8 @@
 ## 처음 한 번 설정
 
 1. Supabase에서 프로젝트를 만들고 SQL Editor에 `supabase/schema.sql`을 통째로 붙여 넣어 실행합니다.
-2. Supabase의 Authentication > Sign In / Providers > Email에서 "Confirm email"을 끕니다. 켜 두면 가입 확인 메일이 필요한데, 기본 메일 발송은 프로젝트 팀원 주소로만 갑니다.
-3. Supabase의 Authentication > URL Configuration의 Site URL에 이 페이지 주소를 넣습니다.
+2. Supabase의 Authentication > Emails > SMTP Settings에서 직접 쓰는 메일 발송 서비스(custom SMTP)를 연결한 뒤, Sign In / Providers > Email에서 "Confirm email"을 켭니다. 기본 메일 발송은 프로젝트 팀원 주소로만 가므로 SMTP 연결 없이 켜면 다른 사람은 가입할 수 없습니다.
+3. Supabase의 Authentication > URL Configuration의 Site URL에 이 페이지 주소를 넣고, Redirect URLs에 `https://yeonsu-planner.vercel.app/**`를 추가합니다.
 4. `config.js`에 프로젝트 주소와 공개 키(publishable 또는 anon)를 넣습니다. service_role 키는 넣지 않습니다.
 5. 이 저장소의 Settings > Pages에서 main 브랜치를 배포합니다.
 

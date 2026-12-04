@@ -6,7 +6,8 @@
 <title>연수 차시 계획표</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&display=swap" rel="stylesheet">
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js" integrity="sha384-0w2KAL2YHP6wKOkUDzkCDGgVvfmHnj02DHeQ6XcHOgTfFsGyonKOpShMH1x6nk9o" crossorigin="anonymous"></script>
+<meta name="referrer" content="no-referrer">
 <script src="config.js"></script>
 <style>
 /* 프로그램 북: 종이 흰색, 검정, 울트라마린 하나. 날짜가 각 줄을 이끈다.
@@ -233,6 +234,7 @@ dialog .r{display:flex;justify-content:flex-end}
   <div id="links"></div>
   <p class="hint">링크를 가진 사람은 누구나 그 권한으로 들어올 수 있습니다. 초대가 끝나면 "링크 끊기"로 막아 두세요. 이미 들어온 사람은 그대로 남습니다.</p>
   <h3>함께 쓰는 사람</h3>
+  <p class="hint" style="margin:0 0 6px">이메일은 가입할 때 적은 값이며 본인 확인을 거치지 않았습니다. 소유자에게만 보입니다.</p>
   <ul id="mem"></ul>
   <div class="r" style="margin-top:18px"><button class="btn" id="shareClose">닫기</button></div>
 </dialog>
@@ -571,6 +573,8 @@ dialog .r{display:flex;justify-content:flex-end}
     var m=str(e&&e.message);
     if(/Invalid login/i.test(m))return '이메일이나 비밀번호가 맞지 않습니다.';
     if(/already registered/i.test(m))return '이미 가입한 이메일입니다. 로그인해 주세요.';
+    if(/not confirmed/i.test(m))return '이메일 확인이 끝나지 않았습니다. 받은 메일의 링크를 누른 뒤 로그인해 주세요.';
+    if(/not authorized/i.test(m))return '이 주소로는 확인 메일을 보낼 수 없습니다. 계획표 소유자에게 메일 발송 설정을 요청하세요.';
     if(/at least 6/i.test(m))return '비밀번호는 6자 이상이어야 합니다.';
     if(/invalid_invite/.test(m))return '끊겼거나 없는 초대 링크입니다. 소유자에게 새 링크를 요청하세요.';
     if(/rate limit/i.test(m))return '요청이 많습니다. 잠시 뒤 다시 시도하세요.';
@@ -585,12 +589,14 @@ dialog .r{display:flex;justify-content:flex-end}
       var em=field(f,'이메일','email','gEmail','email'), pw=field(f,'비밀번호 (6자 이상)','password','gPw','current-password'), nm=field(f,'이름 (가입할 때만)','text','gName','name');
       var row=el('div','row'), b1=el('button','btn pri','로그인'), b2=el('button','btn','가입하기'); b1.type='submit'; b2.type='button'; row.appendChild(b1); row.appendChild(b2); f.appendChild(row);
       f.appendChild(el('div','err'));
-      f.addEventListener('submit',function(e){e.preventDefault(); fail(g,''); sb.auth.signInWithPassword({email:em.value.trim(),password:pw.value}).then(function(r){if(r.error){fail(g,koErr(r.error)); if(/fetch/i.test(str(r.error.message)))probe(g)}},function(e){fail(g,koErr(e));probe(g)})});
+      var again=el('button','link','확인 메일 다시 받기'); again.type='button'; again.hidden=true; again.style.marginTop='8px'; f.appendChild(again);
+      again.addEventListener('click',function(){ sb.auth.resend({type:'signup',email:em.value.trim(),options:{emailRedirectTo:location.href}}).then(function(r){fail(g,r.error?koErr(r.error):'확인 메일을 다시 보냈습니다. 받은편지함과 스팸함을 확인하세요.')},function(e){fail(g,koErr(e))}) });
+      f.addEventListener('submit',function(e){e.preventDefault(); fail(g,''); sb.auth.signInWithPassword({email:em.value.trim(),password:pw.value}).then(function(r){if(r.error){fail(g,koErr(r.error)); if(/not confirmed/i.test(str(r.error.message)))again.hidden=false; if(/fetch/i.test(str(r.error.message)))probe(g)}},function(e){fail(g,koErr(e));probe(g)})});
       b2.addEventListener('click',function(){ fail(g,'');
         if(!nm.value.trim()){fail(g,'가입하려면 이름을 넣어 주세요.');nm.focus();return}
         sb.auth.signUp({email:em.value.trim(),password:pw.value,options:{data:{name:nm.value.trim()},emailRedirectTo:location.href}}).then(function(r){
           if(r.error){fail(g,koErr(r.error)); if(/fetch/i.test(str(r.error.message)))probe(g); return}
-          if(!r.data.session)fail(g,'확인 메일을 보냈습니다. 메일의 링크를 누른 뒤 로그인해 주세요.');
+          if(!r.data.session){fail(g,'확인 메일을 보냈습니다. 메일의 링크를 누르면 가입이 끝나고 바로 열립니다.'); again.hidden=false}
         },function(e){fail(g,koErr(e));probe(g)});
       });
     });
@@ -659,16 +665,12 @@ dialog .r{display:flex;justify-content:flex-end}
   function listen(){
     if(chan)RT.removeChannel(chan);
     if(RT!==sb&&token)RT.realtime.setAuth(token);
-    chan=RT.channel('plan-'+PLAN,{config:{presence:{key:me.id}}});
+    chan=RT.channel('plan-'+PLAN,{config:{private:true,presence:{key:me.id}}});
     chan.on('postgres_changes',{event:'*',schema:'public',table:'sessions',filter:'plan_id=eq.'+PLAN},function(p){
       var row=p.eventType==='DELETE'?p.old:p.new; if(!row||!row.id)return; var path='sessions/'+row.id; if(isDirty(path))return;
       if(p.eventType==='DELETE')delete sessions[row.id]; else sessions[row.id]=cleanSession(row.data); sync();
     }).on('postgres_changes',{event:'UPDATE',schema:'public',table:'plans',filter:'id=eq.'+PLAN},function(p){
       if(isDirty('plan/meta')||!p.new)return; meta=cleanMeta(p.new); sync();
-    }).on('postgres_changes',{event:'*',schema:'public',table:'members',filter:'plan_id=eq.'+PLAN},function(){
-      sb.from('members').select('role').eq('plan_id',PLAN).eq('user_id',me.id).maybeSingle().then(function(r){
-        if(r.error)return; if(!r.data){showDenied();return} if(r.data.role!==myRole){myRole=r.data.role; setRole(myRole!=='viewer')} });
-      if($('share').open)loadMembers();
     }).on('presence',{event:'sync'},function(){onPeers(chan.presenceState())})
     .subscribe(function(st){ if(st==='SUBSCRIBED'){myPres={uid:me.id,name:myName(),at:null}; chan.track(myPres)} });
     room={presence:function(patch){ Object.keys(patch).forEach(function(k){myPres[k]=patch[k]}); return Promise.resolve(chan.track(myPres)) }};
@@ -676,7 +678,7 @@ dialog .r{display:flex;justify-content:flex-end}
 
   /* 초대와 권한 */
   function loadMembers(){
-    sb.from('members').select('user_id,name,email,role').eq('plan_id',PLAN).order('joined_at').then(function(r){
+    sb.rpc('plan_members',{p:PLAN}).then(function(r){
       var ul=$('mem'); ul.textContent=''; if(r.error)return;
       r.data.forEach(function(m){
         var li=el('li'), nm=el('div','nm',m.name||'이름 없음'); nm.appendChild(el('small',null,m.email)); li.appendChild(nm);
