@@ -260,7 +260,7 @@ dialog .r{display:flex;justify-content:flex-end}
   var sessions={};
   var db=null, room=null, me=null, myRole='viewer', canWrite=false, mode='loading';
   var lastFocus=null, composing=false, needRender=false, lastSig='', onlyLeft=false;
-  var timers={}, inflight={}, again={}, pendingCount=0, peerMarks=[];
+  var timers={}, inflight={}, again={}, wrote={}, pendingCount=0, peerMarks=[];
 
   function cleanCell(c){
     if(typeof c==='string')return {k:[],t:c};
@@ -310,7 +310,7 @@ dialog .r{display:flex;justify-content:flex-end}
     if(inflight[path]){again[path]=true;return}
     var data=dataFor(path); inflight[path]=true;
     (data?db.doc(path).set(data):db.doc(path).delete()).then(function(){},onWriteError).then(function(){
-      inflight[path]=false;
+      inflight[path]=false; wrote[path]=Date.now();
       if(again[path]){again[path]=false;flush(path);return}
       if(!timers[path])pendingCount=Math.max(0,pendingCount-1);
       setSave();
@@ -551,14 +551,14 @@ dialog .r{display:flex;justify-content:flex-end}
   }
 
   /* 화면 전환 */
-  var CFG=window.PLANNER_CONFIG||{}, sb=null, PLAN=null, INV=null, chan=null, myPres={};
+  var CFG=window.PLANNER_CONFIG||{}, sb=null, RT=null, BASE='', token='', PLAN=null, INV=null, chan=null, myPres={}, pollTimer=null;
   function showGate(build){ $('top').hidden=true; $('app').hidden=true; note(''); var g=$('gate'); g.textContent=''; g.hidden=false; build(g) }
   function field(g,label,type,id,ac){var l=el('label',null,label); l.htmlFor=id; var i=el('input'); i.type=type; i.id=id; if(ac)i.autocomplete=ac; g.appendChild(l); g.appendChild(i); return i}
   function myName(){return str(me&&me.user_metadata&&me.user_metadata.name)||str(me&&me.email).split('@')[0]}
   function fail(g,msg){var e=g.querySelector('.err'); if(e)e.textContent=msg}
   function probe(g){            // 어느 종류의 요청이 막히는지 화면에 보여 준다
     var box=g.querySelector('.diag'); if(!box){box=el('div','diag'); g.appendChild(box)} box.textContent='연결 점검 중…';
-    var U=CFG.url, K=CFG.key, out=[];
+    var U=BASE||CFG.url, K=CFG.key, out=[];
     function t(label,url,opt){var t0=Date.now(); return fetch(url,opt).then(function(r){out.push(label+': 응답 '+r.status)},function(e){out.push(label+': 막힘 ('+str(e&&e.message).slice(0,60)+', '+(Date.now()-t0)+'ms)')})}
     t('1 단순 조회',U+'/auth/v1/settings?apikey='+encodeURIComponent(K))
       .then(function(){return t('2 헤더 붙인 조회',U+'/auth/v1/settings',{headers:{apikey:K}})})
@@ -637,13 +637,27 @@ dialog .r{display:flex;justify-content:flex-end}
       Promise.all([sb.from('plans').select('title,keywords').eq('id',PLAN).single(), sb.from('sessions').select('id,data').eq('plan_id',PLAN)]).then(function(rs){
         if(rs[0].error||rs[1].error){note('계획표를 불러오지 못했습니다. 페이지를 새로 열어 주세요.');return}
         meta=cleanMeta(rs[0].data); sessions={}; rs[1].data.forEach(function(x){sessions[x.id]=cleanSession(x.data)});
-        mode='shared'; setRole(myRole!=='viewer'); listen();
+        mode='shared'; setRole(myRole!=='viewer'); listen(); if(!pollTimer)pollTimer=setInterval(poll,4000);
       });
     });
   }
+  function fresh(path,t0){return !isDirty(path)&&!(wrote[path]>=t0)}
+  function poll(){              // 실시간 연결이 막힌 곳에서도 4초마다 최신 내용을 가져온다
+    if(mode!=='shared'||document.hidden||!PLAN||!me)return; var t0=Date.now(), plan=PLAN;
+    Promise.all([sb.from('plans').select('title,keywords').eq('id',plan).maybeSingle(), sb.from('sessions').select('id,data').eq('plan_id',plan),
+      sb.from('members').select('role').eq('plan_id',plan).eq('user_id',me.id).maybeSingle()]).then(function(rs){
+      if(plan!==PLAN||rs[0].error||rs[1].error||rs[2].error)return;
+      if(!rs[2].data){showDenied();return}
+      if(rs[0].data&&fresh('plan/meta',t0))meta=cleanMeta(rs[0].data);
+      var seen={}; rs[1].data.forEach(function(x){seen[x.id]=1; if(fresh('sessions/'+x.id,t0))sessions[x.id]=cleanSession(x.data)});
+      Object.keys(sessions).forEach(function(id){if(!seen[id]&&fresh('sessions/'+id,t0))delete sessions[id]});
+      if(rs[2].data.role!==myRole){myRole=rs[2].data.role; setRole(myRole!=='viewer')} else sync();
+    },function(){});
+  }
   function listen(){
-    if(chan)sb.removeChannel(chan);
-    chan=sb.channel('plan-'+PLAN,{config:{presence:{key:me.id}}});
+    if(chan)RT.removeChannel(chan);
+    if(RT!==sb&&token)RT.realtime.setAuth(token);
+    chan=RT.channel('plan-'+PLAN,{config:{presence:{key:me.id}}});
     chan.on('postgres_changes',{event:'*',schema:'public',table:'sessions',filter:'plan_id=eq.'+PLAN},function(p){
       var row=p.eventType==='DELETE'?p.old:p.new; if(!row||!row.id)return; var path='sessions/'+row.id; if(isDirty(path))return;
       if(p.eventType==='DELETE')delete sessions[row.id]; else sessions[row.id]=cleanSession(row.data); sync();
@@ -694,7 +708,8 @@ dialog .r{display:flex;justify-content:flex-end}
   var lastUser='?';
   function route(session){
     var u=session?session.user:null, key=u?u.id:''; if(key===lastUser)return; lastUser=key; me=u;
-    if(chan){sb.removeChannel(chan);chan=null}
+    if(chan){RT.removeChannel(chan);chan=null}
+    token=session?session.access_token:'';
     if(!me){showLogin();return}
     if(INV){ var t=INV; INV=null;
       sb.rpc('redeem_invite',{p_token:t,p_name:myName()}).then(function(r){
@@ -705,11 +720,14 @@ dialog .r{display:flex;justify-content:flex-end}
   }
   if(!CFG.url||!CFG.key||!window.supabase){showSetup()}
   else{
-    sb=window.supabase.createClient(CFG.url,CFG.key);
+    // 학교망처럼 다른 사이트로 나가는 요청이 끊기는 곳을 위해, 같은 주소의 /sb 경유로 보낸다 (Vercel에서만)
+    BASE=(CFG.proxy&&location.protocol!=='file:'&&!/github\.io$/.test(location.hostname))?location.origin+CFG.proxy:CFG.url;
+    sb=window.supabase.createClient(BASE,CFG.key);
+    RT=BASE===CFG.url?sb:window.supabase.createClient(CFG.url,CFG.key,{auth:{persistSession:false,autoRefreshToken:false,detectSessionInUrl:false,storageKey:'planner-rt'}});
     var q=new URLSearchParams(location.search); PLAN=q.get('p'); INV=q.get('invite');
     if(INV&&!/^[0-9a-f-]{36}$/i.test(INV))INV=null; if(PLAN&&!/^[0-9a-f-]{36}$/i.test(PLAN))PLAN=null;
     sb.auth.getSession().then(function(r){route(r.data.session)});
-    sb.auth.onAuthStateChange(function(ev,session){ if(ev==='SIGNED_IN'||ev==='SIGNED_OUT')setTimeout(function(){route(session)},0) });
+    sb.auth.onAuthStateChange(function(ev,session){ if(session){token=session.access_token; if(RT!==sb)RT.realtime.setAuth(token)} if(ev==='SIGNED_IN'||ev==='SIGNED_OUT')setTimeout(function(){route(session)},0) });
   }
 })();
 </script>
