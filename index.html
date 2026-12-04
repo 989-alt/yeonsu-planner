@@ -202,6 +202,7 @@ dialog .r{display:flex;justify-content:flex-end}
 #gate input{display:block;width:100%;height:40px;border:1px solid var(--ink);background:#fff;padding:0 10px;font-size:15px}
 #gate .row{display:flex;gap:8px;margin-top:20px;flex-wrap:wrap;align-items:center}
 #gate .err{color:var(--bad);font-size:13px;font-weight:600;margin-top:12px;min-height:20px}
+#gate .diag{white-space:pre-wrap;font-size:12px;line-height:1.6;margin-top:14px;padding:10px 12px;border:1px solid var(--ink);background:var(--field);overflow-wrap:anywhere}
 #gate ul{list-style:none;margin:0 0 20px;padding:0;border-top:1px solid var(--ink)}
 #gate li{border-bottom:1px solid var(--ink)}
 #gate li a{display:flex;justify-content:space-between;gap:12px;padding:12px 2px;color:var(--ink);text-decoration:none;font-size:15px;font-weight:600}
@@ -555,6 +556,15 @@ dialog .r{display:flex;justify-content:flex-end}
   function field(g,label,type,id,ac){var l=el('label',null,label); l.htmlFor=id; var i=el('input'); i.type=type; i.id=id; if(ac)i.autocomplete=ac; g.appendChild(l); g.appendChild(i); return i}
   function myName(){return str(me&&me.user_metadata&&me.user_metadata.name)||str(me&&me.email).split('@')[0]}
   function fail(g,msg){var e=g.querySelector('.err'); if(e)e.textContent=msg}
+  function probe(g){            // 어느 종류의 요청이 막히는지 화면에 보여 준다
+    var box=g.querySelector('.diag'); if(!box){box=el('div','diag'); g.appendChild(box)} box.textContent='연결 점검 중…';
+    var U=CFG.url, K=CFG.key, out=[];
+    function t(label,url,opt){var t0=Date.now(); return fetch(url,opt).then(function(r){out.push(label+': 응답 '+r.status)},function(e){out.push(label+': 막힘 ('+str(e&&e.message).slice(0,60)+', '+(Date.now()-t0)+'ms)')})}
+    t('1 단순 조회',U+'/auth/v1/settings?apikey='+encodeURIComponent(K))
+      .then(function(){return t('2 헤더 붙인 조회',U+'/auth/v1/settings',{headers:{apikey:K}})})
+      .then(function(){return t('3 가입 주소로 보내기',U+'/auth/v1/signup',{method:'POST',headers:{apikey:K,'Content-Type':'application/json'},body:'{"email":"x","password":"1"}'})})
+      .then(function(){box.textContent='연결 점검 결과 (이 내용을 그대로 알려 주세요)\n'+out.join('\n')+'\n브라우저: '+navigator.userAgent.replace(/^.*?\) /,'').slice(0,90)});
+  }
   function koErr(e){
     var m=str(e&&e.message);
     if(/Invalid login/i.test(m))return '이메일이나 비밀번호가 맞지 않습니다.';
@@ -573,13 +583,13 @@ dialog .r{display:flex;justify-content:flex-end}
       var em=field(f,'이메일','email','gEmail','email'), pw=field(f,'비밀번호 (6자 이상)','password','gPw','current-password'), nm=field(f,'이름 (가입할 때만)','text','gName','name');
       var row=el('div','row'), b1=el('button','btn pri','로그인'), b2=el('button','btn','가입하기'); b1.type='submit'; b2.type='button'; row.appendChild(b1); row.appendChild(b2); f.appendChild(row);
       f.appendChild(el('div','err'));
-      f.addEventListener('submit',function(e){e.preventDefault(); fail(g,''); sb.auth.signInWithPassword({email:em.value.trim(),password:pw.value}).then(function(r){if(r.error)fail(g,koErr(r.error))})});
+      f.addEventListener('submit',function(e){e.preventDefault(); fail(g,''); sb.auth.signInWithPassword({email:em.value.trim(),password:pw.value}).then(function(r){if(r.error){fail(g,koErr(r.error)); if(/fetch/i.test(str(r.error.message)))probe(g)}},function(e){fail(g,koErr(e));probe(g)})});
       b2.addEventListener('click',function(){ fail(g,'');
         if(!nm.value.trim()){fail(g,'가입하려면 이름을 넣어 주세요.');nm.focus();return}
         sb.auth.signUp({email:em.value.trim(),password:pw.value,options:{data:{name:nm.value.trim()},emailRedirectTo:location.href}}).then(function(r){
-          if(r.error){fail(g,koErr(r.error));return}
+          if(r.error){fail(g,koErr(r.error)); if(/fetch/i.test(str(r.error.message)))probe(g); return}
           if(!r.data.session)fail(g,'확인 메일을 보냈습니다. 메일의 링크를 누른 뒤 로그인해 주세요.');
-        });
+        },function(e){fail(g,koErr(e));probe(g)});
       });
     });
   }
